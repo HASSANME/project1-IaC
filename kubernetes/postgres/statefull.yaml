@@ -23,7 +23,7 @@ spec:
             - containerPort: 5432
           volumeMounts:
             - name: data
-              mountPath: /var/lib/postgresql/data
+              mountPath: /var/lib/postgresql
           livenessProbe:
             exec:
               command: ["pg_isready"]
@@ -31,6 +31,7 @@ spec:
     - metadata:
         name: data
       spec:
+        storageClassName: gp3
         accessModes: [ReadWriteOnce]
         resources:
           requests:

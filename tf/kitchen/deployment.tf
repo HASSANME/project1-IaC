@@ -1,0 +1,78 @@
+resource "kubernetes_manifest" "deployment_kitchen" {
+  manifest = {
+    "apiVersion" = "apps/v1"
+    "kind" = "Deployment"
+    "metadata" = {
+      "labels" = {
+        "app" = "kitchen"
+      }
+      "name" = "kitchen"
+    }
+    "spec" = {
+      "replicas" = 1
+      "selector" = {
+        "matchLabels" = {
+          "app" = "kitchen"
+        }
+      }
+      "template" = {
+        "metadata" = {
+          "labels" = {
+            "app" = "kitchen"
+          }
+        }
+        "spec" = {
+          "containers" = [
+            {
+              "envFrom" = [
+                {
+                  "configMapRef" = {
+                    "name" = "kitchen-config"
+                  }
+                },
+                {
+                  "secretRef" = {
+                    "name" = "kitchen-secret"
+                  }
+                },
+              ]
+              "image" = "go-coffeeshop-kitchen"
+              "imagePullPolicy" = "IfNotPresent"
+              "name" = "kitchen"
+              "resources" = {
+                "limits" = {
+                  "cpu" = "250m"
+                  "memory" = "128Mi"
+                }
+                "requests" = {
+                  "cpu" = "100m"
+                  "memory" = "64Mi"
+                }
+              }
+            },
+          ]
+          "initContainers" = [
+            {
+              "command" = [
+                "sh",
+                "-c",
+                "until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done",
+              ]
+              "image" = "busybox:1.36"
+              "name" = "wait-for-postgres"
+            },
+            {
+              "command" = [
+                "sh",
+                "-c",
+                "until nc -z rabbitmq 5672; do echo waiting for rabbitmq; sleep 2; done",
+              ]
+              "image" = "busybox:1.36"
+              "name" = "wait-for-rabbitmq"
+            },
+          ]
+        }
+      }
+    }
+  }
+}

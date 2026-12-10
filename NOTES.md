@@ -411,4 +411,4 @@ initContainers:
   - **Broker Backpressure & Alarms:** RabbitMQ throttles/blocks upstream publishers when memory or disk watermarks are exceeded.
   - **Core Monitoring Telemetry:** Monitor **Queue Depth**, **Unacknowledged Message Count** (identifies stuck/crashed workers), and **Consumer Count** (detects worker starvation). Always configure Dead Letter Queues (DLQ) with retry limits to catch malformed poison-pill messages.
 
----
+---s

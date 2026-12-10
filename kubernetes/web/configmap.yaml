@@ -3,7 +3,7 @@ kind: ConfigMap
 metadata:
   name: web-config
   labels:
-    app: web
+    app: web-app
 data:
   REVERSE_PROXY_URL: "http://proxy:5000"
   WEB_PORT: "8888"
