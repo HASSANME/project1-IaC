@@ -412,3 +412,241 @@ initContainers:
   - **Core Monitoring Telemetry:** Monitor **Queue Depth**, **Unacknowledged Message Count** (identifies stuck/crashed workers), and **Consumer Count** (detects worker starvation). Always configure Dead Letter Queues (DLQ) with retry limits to catch malformed poison-pill messages.
 
 ---s
+
+
+
+Notes of 10/12/2026:
+
+
+# AWS EKS — Networking & Storage
+
+## 1. NAT Gateway and AWS Routing
+
+### Key Components
+
+| Terraform Resource | Responsibility |
+|---|---|
+| `aws_internet_gateway` | Connects VPC to the internet |
+| `aws_eip` | Provides static public IP for NAT |
+| `aws_nat_gateway` | Enables outbound internet access from private subnets |
+| `aws_route_table` | Defines traffic routing |
+| `aws_route` | Defines individual routing rules |
+| `aws_route_table_association` | Associates route tables with subnets |
+
+### Routing Configuration
+
+| Subnet | Destination | Target |
+|---|---|---|
+| Public | `0.0.0.0/0` | Internet Gateway |
+| Private | `0.0.0.0/0` | NAT Gateway |
+
+**Lessons:**
+- NAT Gateway handles outbound connections, not inbound traffic.
+- Public NAT Gateway requires an EIP and a public subnet with an IGW route.
+- For high availability, use one NAT Gateway per AZ and route private subnets through their respective NAT Gateway.
+
+## 2. Exposing EKS Applications to the Internet
+
+### Architecture
+
+```text
+Internet User
+     |
+Internet Gateway
+     |
+Public ALB
+     |
+Kubernetes Service (ClusterIP)
+     |
+Private Application Pods
+```
+
+### Components
+
+| Component | Responsibility |
+|---|---|
+| AWS Load Balancer Controller | Provisions AWS load balancers from Kubernetes resources |
+| ALB | Handles incoming HTTP/HTTPS traffic |
+| Ingress | Defines external routing rules |
+| ClusterIP Service | Exposes application internally |
+
+Example Ingress annotations:
+
+```yaml
+alb.ingress.kubernetes.io/scheme: internet-facing
+alb.ingress.kubernetes.io/target-type: ip
+```
+
+**Lessons:**
+- ALB handles inbound application traffic; NAT Gateway handles outbound connectivity.
+- Worker nodes and pods can remain in private subnets while applications are publicly accessible.
+- An internet-facing ALB still requires an Internet Gateway and public subnet routing.
+
+## 3. Persistent Storage in EKS
+
+### Storage Options
+
+| Storage | Use Case | Access |
+|---|---|---|
+| Amazon EBS | Databases and individual persistent workloads | Usually ReadWriteOnce |
+| Amazon EFS | Shared files across multiple pods | ReadWriteMany |
+
+### Storage Architecture
+
+```text
+Application Pod
+      |
+     PVC
+      |
+ StorageClass (gp3)
+      |
+  EBS CSI Driver
+      |
+ Amazon EBS Volume
+```
+
+### Terraform Configuration
+
+Install the EBS CSI Driver as an EKS add-on:
+
+```hcl
+resource "aws_eks_addon" "ebs_csi" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "aws-ebs-csi-driver"
+}
+```
+
+The CSI driver also needs appropriate IAM permissions through EKS Pod Identity or IRSA.
+
+### StorageClass Configuration
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+```
+
+### Important Concepts
+
+- **StorageClass:** Defines how storage is provisioned.
+- **PVC:** Application's request for persistent storage.
+- **PV:** Represents provisioned storage.
+- **CSI Driver:** Connects Kubernetes to AWS storage services.
+- **WaitForFirstConsumer:** Ensures EBS provisioning accounts for the pod's Availability Zone.
+- EBS is AZ-specific; EFS supports shared filesystem access.
+
+## 4. Infrastructure Management Responsibilities
+
+| Resource | Management |
+|---|---|
+| VPC, NAT, EKS, IAM | Terraform |
+| EBS CSI Driver | Terraform |
+| EBS volumes | Dynamically provisioned by CSI |
+| StorageClass | Terraform or GitOps |
+| PVC, Deployments, StatefulSets | Kubernetes manifests |
+
+## 5. Final Architecture Decisions
+
+- **Networking:** EKS workloads remain in private subnets.
+- **Outbound connectivity:** NAT Gateway.
+- **Inbound connectivity:** Internet-facing ALB.
+- **Application networking:** Ingress + ClusterIP.
+- **Persistent storage:** EBS gp3 + EBS CSI Driver.
+- **Shared storage:** EFS when multiple pods need shared files.
+- **Infrastructure provisioning:** Terraform.
+- **Application deployment:** Kubernetes manifests / GitOps.
+
+**Core lesson:** Terraform provisions AWS infrastructure and Kubernetes integrations; Kubernetes manages application workloads and their storage requirements.
+
+
+## 1. Problems We Solved
+
+- Configuring persistent storage for an EKS cluster using Terraform.
+- Understanding how Kubernetes provisions AWS EBS volumes dynamically.
+- Understanding the relationship between EBS CSI Driver, StorageClass, PVC and PV.
+- Handling EBS Availability Zone limitations in a multi-AZ cluster.
+
+## 2. Root Causes
+
+- EKS needs the EBS CSI Driver to communicate with AWS EBS.
+- The CSI Driver requires IAM permissions to create and manage EBS volumes.
+- EBS volumes are AZ-specific and cannot be attached across different AZs.
+- Provisioning a volume before knowing the Pod's AZ can cause scheduling issues.
+
+## 3. Fixes & Production Configuration
+
+**EBS CSI Driver (Terraform):**
+
+```hcl
+resource "aws_eks_addon" "ebs_csi" {
+  cluster_name = aws_eks_cluster.main.name
+  addon_name   = "aws-ebs-csi-driver"
+}
+```
+
+- Configure a dedicated IAM role for the CSI Driver using IRSA or EKS Pod Identity.
+- Attach the required EBS CSI IAM policy.
+
+**StorageClass (gp3):**
+
+```yaml
+apiVersion: storage.k8s.io/v1
+kind: StorageClass
+metadata:
+  name: gp3
+provisioner: ebs.csi.aws.com
+parameters:
+  type: gp3
+  encrypted: "true"
+volumeBindingMode: WaitForFirstConsumer
+allowVolumeExpansion: true
+reclaimPolicy: Retain
+```
+
+**PVC example:**
+
+```yaml
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: database-pvc
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: gp3
+  resources:
+    requests:
+      storage: 10Gi
+```
+
+## 4. Key Concepts & Things to Watch Out For
+
+- **EBS:** Block storage, suitable for databases and individual stateful workloads.
+- **EFS:** Shared file storage, suitable for multiple Pods requiring ReadWriteMany access.
+- **StorageClass:** Defines how Kubernetes provisions storage.
+- **PVC:** Application's request for storage.
+- **PV:** Represents the provisioned storage volume.
+- **EBS CSI Driver:** Connects Kubernetes to AWS EBS.
+- `WaitForFirstConsumer`: Ensures EBS volume provisioning considers the Pod's Availability Zone.
+- Terraform manages the CSI Driver and IAM; Kubernetes manifests manage PVCs and application storage requests.
+- EBS persistence does not replace database backups.
+
+**Useful commands:**
+
+```bash
+kubectl get storageclass
+kubectl get pvc -A
+kubectl get pv
+kubectl get pods -n kube-system
+kubectl describe pvc database-pvc
+```
+
+"""
